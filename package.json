@@ -1,0 +1,34 @@
+{
+  "name": "@zstack/zsandbox-sdk",
+  "version": "0.1.0-rc.15",
+  "description": "Node.js client for the ZSandbox tenant API",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "node": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist/",
+    "examples/report.mjs",
+    "README.md"
+  ],
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "build": "npm run check-contract && tsc -p tsconfig.json",
+    "check-contract": "node scripts/generate.mjs --check",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@types/node": "22.15.3"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
