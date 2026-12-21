@@ -1,0 +1,22 @@
+name: Verify Node tenant package
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          dir=$(mktemp -d)
+          cd "$dir"
+          npm install --ignore-scripts "$RUNNER_TEMP"/zstack-zsandbox-sdk-*.tgz
+          echo 'import { SandboxClient } from "@zstack/zsandbox-sdk"; if (!SandboxClient) throw Error()' > check.mts
+          "$GITHUB_WORKSPACE/node_modules/.bin/tsc" --strict --module nodenext --target es2022 check.mts
+          node check.mjs
