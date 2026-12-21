@@ -56,3 +56,7 @@ wake, re-read the workspace and verify the selected version and its
 `sourceSandboxId`. Only after confirming process loss call
 `await client.submitWorkspace({ action: "wake", mode: "disk", workspaceId, versionId: chosen, lease: w.lease, ttlSeconds: 300 }, diskKey)`.
 Use a new key for this distinct action. Never retry on permission denial.
+
+## License
+
+[Apache License 2.0](LICENSE)
