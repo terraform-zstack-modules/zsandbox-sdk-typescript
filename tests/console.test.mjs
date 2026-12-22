@@ -117,9 +117,50 @@ test("network observations preserve absent times and reject a reversed leg", asy
     Response.json({ asOf: at, preview: "disabled", controlledRead: "denied", facts }));
   const c = new SandboxClient("https://example.invalid", () => "test");
   assert.deepEqual((await c.network(id)).facts, facts);
+  facts.operations = [{operation:"query", target:"docs", source:"application-grant",
+    version:1, status:"idle", expiresAt:at, reason:"UNOBSERVED"}];
+  assert.equal((await c.network(id)).facts.operations[0].reason,"UNOBSERVED");
+  facts.operations[0].reason = 7;
+  await assert.rejects(c.network(id), { code: "INVALID_REPLY" });
+  delete facts.operations;
   facts.outbound.observedAt = 7;
   await assert.rejects(c.network(id), { code: "INVALID_REPLY" });
   facts.outbound.observedAt = at;
   facts.inbound.direction = "outbound";
   await assert.rejects(c.network(id), { code: "INVALID_REPLY" });
+});
+
+test("inventory suggestions are standalone and label pairs preserve Unicode", async t => {
+  const calls = [];
+  t.mock.method(globalThis,"fetch",async url => {
+    calls.push(url.searchParams);
+    return Response.json({asOf:at,items:[],hasMore:false,
+      ...(url.searchParams.has("suggest") ? {suggestions:["team=评审+b"]} : {})});
+  });
+  const c = new SandboxClient("https://example.invalid", () => "test");
+  assert.deepEqual((await c.inventory({suggest:"team="})).suggestions, ["team=评审+b"]);
+  const labels = [["team","评审+b"],["stage","x=y"]];
+  await c.inventory({labels});
+  assert.deepEqual(JSON.parse(calls[1].get("labels")),labels);
+  await assert.rejects(c.inventory({labels, suggest:"team"}), TypeError);
+  await assert.rejects(c.inventory({labels, labelKey:"team", labelValue:"a"}), TypeError);
+  assert.equal(calls.length,2);
+});
+
+test("diagnostic anchor is exact above 2^53 and incompatible with live follow", async t => {
+  const query = { asOf: "2026-12-19T00:00:00.123456Z", anchor: "9007199254740993", direction: "older" };
+  const result = { asOf: query.asOf, items: [{ level: "info", sequence: query.anchor }] };
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.deepEqual(Object.fromEntries(url.searchParams), query);
+    return Response.json(result);
+  });
+  const c = new SandboxClient("https://example.invalid", () => "test");
+  assert.equal((await c.logs(id, query)).items[0].sequence, query.anchor);
+  await assert.rejects(c.logs(id, { ...query, after: "token" }), TypeError);
+  await assert.rejects(c.logs(id, { ...query, anchor: "9223372036854775808" }), TypeError);
+  result.asOf = "2026-12-19T00:00:00.123457Z";
+  await assert.rejects(c.logs(id, query));
+  result.asOf = query.asOf;
+  result.items = [];
+  await assert.rejects(c.logs(id, query));
 });

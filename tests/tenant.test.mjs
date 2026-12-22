@@ -233,3 +233,17 @@ test("governance cancellation stops pagination without returning partial rows", 
     "report", controller.signal));
   assert.equal(controller.signal.aborted, true);
 });
+
+test("preview lookup preserves pending and cancellation never triggers open", async t => {
+  let calls = 0;
+  const endpoint = await fixture(t, (req, res) => {
+    calls++;
+    res.writeHead(409, { "Content-Type": "application/json" });
+    res.end('{"error":"PREVIEW_UNCONFIRMED"}');
+  });
+  const client = new SandboxClient(endpoint, () => "synthetic");
+  const args = ["01900000-0000-7000-8000-000000000012", "01900000-0000-7000-8000-000000000013", 120, "original"];
+  await assert.rejects(client.lookupPreview(...args), {code: "PREVIEW_UNCONFIRMED"});
+  await assert.rejects(client.lookupPreview(...args, AbortSignal.abort()), {code: "LOCAL_ABORT"});
+  assert.equal(calls,1);
+});
