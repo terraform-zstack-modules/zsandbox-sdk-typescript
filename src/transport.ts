@@ -151,6 +151,11 @@ export class TenantTransport {
     } catch {
       if (input.signal?.aborted) throw new SandboxError("LOCAL_ABORT");
     }
+    const previewAction = operation === "developerPreview" ? input.body?.action : undefined;
+    if ((reason === "PREVIEW_NOT_CREATED" && (status !== 404 || !["lookup","open"].includes(String(previewAction))))
+        || (reason === "PREVIEW_UNCONFIRMED" && (status !== 409 || previewAction !== "lookup"))) {
+      reason = "REJECTED";
+    }
     if (operation === "submitAgentSandboxRead" || operation === "getAgentSandboxRead") {
       if (input.key && (status >= 500 || status === 408)) throw new UnknownOutcome(input.key, status);
       throw new SandboxError(status === 403 || status === 401 ? "FORBIDDEN" : status === 409 ? "CONFLICT" : "REJECTED", status);

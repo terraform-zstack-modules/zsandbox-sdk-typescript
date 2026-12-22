@@ -57,6 +57,29 @@ wake, re-read the workspace and verify the selected version and its
 `await client.submitWorkspace({ action: "wake", mode: "disk", workspaceId, versionId: chosen, lease: w.lease, ttlSeconds: 300 }, diskKey)`.
 Use a new key for this distinct action. Never retry on permission denial.
 
+## Inventory suggestions
+
+Check `inventoryAssist` first. Combine up to five distinct exact keys with AND. Keep their order when continuing a cursor. Request prefix suggestions separately. The response contains at most ten visible hints. Never put secrets in metadata. On older services use one legacy label filter.
+
+```
+const page = await client.inventory({labels: [["team", "qa"], ["stage", "demo"]]});
+const hints = await client.inventory({suggest:"team="});
+```
+
+## Read-only preview lookup
+
+Use the same sandbox, execution, request key and original lifetime in seconds (120 here). This sends one lookup without reopening the preview on port 8080.
+
+```
+const receipt = await client.lookupPreview(sandboxId, executionId, 120, originalKey, signal)
+```
+
+A closed receipt retains its preview ID. Only HTTP 404 with `PREVIEW_NOT_CREATED` confirms absence. Keep the key for `PREVIEW_UNCONFIRMED` (409), other 404 responses, denied access, cancellation and transport failures. Check access before looking up again. Never fall back to opening automatically.
+
 ## License
 
 [Apache License 2.0](LICENSE)
+
+To compare a directory version, use `await client.directory(id, { checkVersion: digest, generation: 7 })` with the same path and generation as the original page. Omit paging. A result of `unknown` or an unsupported check requires manual refresh. Directory equality does not authorize writes.
+
+For logs, lifecycle or execution history, reuse the server time and a visible sequence from the same feed and filters, e.g. `await client.logs(id, { asOf: page.asOf, anchor: row.sequence, direction: "older" })`. Keep sequence as a decimal string. The first page includes the anchor. Keep all parameters on cursor pages, choose older or newer and omit after. Refresh from the first page if the server time expires after ten minutes.

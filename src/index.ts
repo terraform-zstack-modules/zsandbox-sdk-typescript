@@ -9,8 +9,8 @@ import { setTimeout } from "node:timers/promises";
 import { asDocument, readBounded, responseChunks, SandboxError, stringField, TenantTransport, UnknownOutcome } from "./transport.js";
 import type { Credentials, TenantDocument } from "./transport.js";
 
-import { consolePage, diagnosticQuery, encodeQuery } from "./console.js";
-import type { Capabilities, DiagnosticEvent, ExecutionQuery, InventoryItem, InventoryQuery, LifecycleQuery,
+import { consolePage, diagnosticPage, diagnosticQuery, encodeQuery, inventoryQuery, validLabelPair } from "./console.js";
+import type { Capabilities, ExecutionQuery, InventoryItem, InventoryQuery, LifecycleQuery,
   LogQuery, MetricSample, MetricsQuery, NetworkPolicy, ProjectConcurrency } from "./console.js";
 export type * from "./console.js";
 import * as discovery from "./discovery.js";
@@ -94,11 +94,12 @@ export type DeveloperResult = {
 };
 
 export type PreviewCommand =
+  | { action: "lookup"; executionId: string; port: 8080; seconds: number; originalKey: string }
   | { action: "open"; executionId: string; port: 8080; seconds: number }
   | { action: "approve"; executionId: string; previewId: string; browser: string }
   | { action: "close"; executionId: string; previewId: string };
 
-export type PreviewReceipt = { previewId: string; executionId: string; url: string; expiresAt: string; closed: boolean };
+export type PreviewReceipt = { observedAt?: string; previewId: string; executionId: string; url: string; expiresAt: string; closed: boolean };
 
 export type GovernanceQuery = { project: string; layer: "inner"; start: number; end: number; snapshot?: string; offset: number; limit: number };
 export type GovernancePage = { snapshot: string; rows: string[]; columns: string[]; count: number; quota: string; hash: string; precision: number; rounding: string; totals: Record<string, string> };
@@ -130,7 +131,7 @@ export class SandboxClient {
 
   async directory(id: string, query: discovery.DirectoryQuery = {}, signal?: AbortSignal) {
     return discovery.directory(await this.wire.json("listAgentSandboxDirectory",
-      { path: { id }, query: discovery.discoveryQuery(query), signal }), query.limit);
+      { path: { id }, query: discovery.directoryQuery(query), signal }), query.limit, query.checkVersion);
   }
 
   async artifacts(id: string, query: discovery.PageQuery = {}, signal?: AbortSignal) {
@@ -184,28 +185,33 @@ export class SandboxClient {
         (query.sandboxId !== undefined && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(query.sandboxId))) {
       throw new TypeError("Invalid inventory filter");
     }
-    return consolePage<InventoryItem>(await this.wire.json("queryAgentSandboxes",
-      { query: encodeQuery(query), signal }), "sandboxId");
+    const page = consolePage<InventoryItem>(await this.wire.json("queryAgentSandboxes",
+      { query: inventoryQuery(query), signal }), "sandboxId");
+    if (query.suggest !== undefined && (page.items.length || page.hasMore || !Array.isArray(page.suggestions)
+        || page.suggestions.length > 10 || !page.suggestions.every(v => typeof v === "string" && v.includes("=")
+          && validLabelPair([v.slice(0,v.indexOf("=")), v.slice(v.indexOf("=")+1)]))))
+      throw new SandboxError("INVALID_REPLY");
+    return page;
   }
 
   async executions(id: string, query: ExecutionQuery = {}, signal?: AbortSignal) {
-    return consolePage<DiagnosticEvent>(await this.wire.json("listAgentSandboxExecutions",
-      { path: { id }, query: diagnosticQuery(query), signal }), "executionId", query.after);
+    return diagnosticPage(await this.wire.json("listAgentSandboxExecutions",
+      { path: { id }, query: diagnosticQuery(query), signal }), "executionId", query);
   }
 
   async lifecycle(id: string, query: LifecycleQuery = {}, signal?: AbortSignal) {
-    return consolePage<DiagnosticEvent>(await this.wire.json("listAgentSandboxLifecycle",
-      { path: { id }, query: diagnosticQuery(query), signal }), "kind", query.after);
+    return diagnosticPage(await this.wire.json("listAgentSandboxLifecycle",
+      { path: { id }, query: diagnosticQuery(query), signal }), "kind", query);
   }
 
   async logs(id: string, query: LogQuery = {}, signal?: AbortSignal) {
-    return consolePage<DiagnosticEvent>(await this.wire.json("listAgentSandboxLogs",
-      { path: { id }, query: diagnosticQuery(query), signal }), "level", query.after);
+    return diagnosticPage(await this.wire.json("listAgentSandboxLogs",
+      { path: { id }, query: diagnosticQuery(query), signal }), "level", query);
   }
 
   async network(id: string, signal?: AbortSignal): Promise<NetworkPolicy> {
     const doc = await this.wire.json("getAgentSandboxNetwork", {
-      path: { id }, headers: { Prefer: 'include="operations"' }, signal });
+      path: { id }, headers: { Prefer: 'include="operations"', "X-Console-Facts": "v1" }, signal });
     for (const k of ["asOf", "controlledRead", "preview"]) stringField(doc, k);
     if (doc.facts !== undefined) discovery.networkFacts(doc.facts);
     return doc as NetworkPolicy;
@@ -265,11 +271,23 @@ export class SandboxClient {
     return doc as DeveloperResult;
   }
 
+  async lookupPreview(id: string, executionId: string, seconds: number, key: string, signal?: AbortSignal) {
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) throw new TypeError("Expected original preview lifetime");
+    return this.preview(id, { action: "lookup", executionId, port: 8080, seconds, originalKey: key }, key, signal);
+  }
+
   async preview(id: string, body: PreviewCommand, key: string, signal?: AbortSignal): Promise<PreviewReceipt> {
     const doc = await this.wire.json("developerPreview", { path: { id }, body, key, signal });
     let url: URL;
     try { url = new URL(stringField(doc, "url")); } catch { throw new SandboxError("INVALID_REPLY"); }
-    if (doc.executionId !== body.executionId || ("previewId" in body && doc.previewId !== body.previewId)
+    if (body.action === "lookup") {
+      for (const field of ["observedAt","expiresAt"]) {
+        const value = stringField(doc, field);
+        if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.test(value)
+          || !Number.isFinite(Date.parse(value))) throw new SandboxError("INVALID_REPLY");
+      }
+    }
+    if (typeof doc.closed !== "boolean" || doc.executionId !== body.executionId || ("previewId" in body && doc.previewId !== body.previewId)
         || url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.hash || url.search
         || !url.hostname.startsWith(stringField(doc, "previewId") + ".")) throw new SandboxError("INVALID_REPLY");
     return doc as PreviewReceipt;
@@ -331,10 +349,12 @@ export class SandboxClient {
   }
 
   async workspace(id: string, signal?: AbortSignal) {
-    const doc = await this.wire.json("getWorkspace", { path: { id }, signal });
+    const doc = await this.wire.json("getWorkspace", { path: { id }, headers: { "X-Console-Facts": "v1" }, signal });
     if (doc.workspaceId !== id || !Array.isArray(doc.versions) || typeof doc.lease !== "number" ||
         typeof doc.phase !== "string" || !discovery.validContinuity(doc) ||
         !doc.versions.every(v => v && typeof v.versionId === "string" &&
+          (v.recovery === undefined || (v.recovery && typeof v.recovery === "object" &&
+            !Array.isArray(v.recovery) && Object.values(v.recovery).every(reason => typeof reason === "string" && reason.length))) &&
           (v.sourceLease == null || (Number.isSafeInteger(v.sourceLease) && v.sourceLease >= 0)))) {
       throw new SandboxError("INVALID_REPLY");
     }

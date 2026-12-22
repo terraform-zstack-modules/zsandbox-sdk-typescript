@@ -6,6 +6,7 @@ export type Capabilities = {
 };
 
 export type InventoryQuery = {
+  labels?: ReadonlyArray<readonly [string, string]>; suggest?: string;
   sandboxId?: string; sort?: "createdAt" | "expiresAt"; order?: "asc" | "desc";
   reference?: string; templateVersion?: string; state?: string; createdFrom?: string; createdTo?: string;
   vcpus?: number; memoryMiB?: number; diskBytes?: number; labelKey?: string; labelValue?: string;
@@ -23,6 +24,7 @@ export type InventoryItem = {
 };
 
 export type ConsolePage<T> = {
+  suggestions?: string[];
   createAction?: ActionDecision;
   watermark?: string; expired?: boolean; truncated?: boolean;
   asOf: string; items: T[]; partial?: boolean; hasMore?: boolean; nextCursor?: string;
@@ -30,7 +32,7 @@ export type ConsolePage<T> = {
 };
 
 export type TimeQuery = { start?: string; end?: string; limit?: number; cursor?: string };
-export type DiagnosticQuery = TimeQuery & { generation?: number; after?: string; executionId?: string };
+export type DiagnosticQuery = TimeQuery & { anchor?: string; direction?: "older" | "newer"; asOf?: string; generation?: number; after?: string; executionId?: string };
 export type ExecutionQuery = DiagnosticQuery & { kind?: string; state?: string };
 export type LifecycleQuery = DiagnosticQuery & { kind?: string };
 export type LogQuery = DiagnosticQuery & { level?: string; source?: string; q?: string };
@@ -47,7 +49,7 @@ export type NetworkLeg = {
 };
 export type NetworkFacts = {
   operations?: Array<{ operation: string; target: string; version: number; source: "application-grant";
-    status: string; expiresAt: string; observedAt?: string; unresolved?: boolean }>;
+    status: string; expiresAt: string; observedAt?: string; unresolved?: boolean; reason?: string }>;
   inbound: NetworkLeg; outbound: NetworkLeg; unavailable: string[];
   lastDenial?: { at?: string; generation: number; reason: string; source?: string };
 };
@@ -79,7 +81,53 @@ export function encodeQuery(fields: Record<string, string | number | undefined>)
   return result;
 }
 
+export function validLabelPair(pair: unknown): pair is [string,string] {
+  return Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string"
+    && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(pair[0]) && !/^(system|zsandbox)\./i.test(pair[0])
+    && Buffer.byteLength(pair[1]) <= 256 && !/[\x00-\x1f\x7f-\x9f]/.test(pair[1]);
+}
+
+export function inventoryQuery(query: InventoryQuery) {
+  const { labels, ...rest } = query;
+  if (labels !== undefined && (!Array.isArray(labels) || !labels.length)) throw new TypeError("Expected label pairs");
+  const pairs = [...(labels ?? [])];
+  if (query.labelKey !== undefined || query.labelValue !== undefined) pairs.push([query.labelKey!, query.labelValue!]);
+  if (pairs.length > 5 || !pairs.every(validLabelPair) || new Set(pairs.map(p => p[0])).size !== pairs.length)
+    throw new TypeError("Invalid inventory labels");
+  const encoded = encodeQuery(rest);
+  if (labels !== undefined) {
+    encoded.labels = JSON.stringify(labels);
+    if (Buffer.byteLength(encoded.labels) > 2048) throw new TypeError("Inventory labels too long");
+  }
+  if (query.suggest !== undefined && (typeof query.suggest !== "string" || !query.suggest ||
+      /[\x00-\x1f\x7f-\x9f]/.test(query.suggest) || Buffer.byteLength(query.suggest) > 128 || Object.keys(encoded).length !== 1))
+    throw new TypeError("Use only a label prefix for suggestions");
+  return encoded;
+}
+
+function pinnedTime(value: unknown) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+      || !Number.isFinite(Date.parse(value))) return undefined;
+  const subsecond = (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0");
+  return Math.floor(Date.parse(value) / 1000) + ":" + subsecond;
+}
+
+export function diagnosticPage(doc: TenantDocument, field: string, query: DiagnosticQuery) {
+  const page = consolePage<DiagnosticEvent>(doc, field, query.after);
+  if ((query.anchor !== undefined && query.cursor === undefined && page.items[0]?.sequence !== query.anchor) ||
+      (query.asOf !== undefined && pinnedTime(query.asOf) !== pinnedTime(page.asOf)))
+    throw new SandboxError("INVALID_REPLY");
+  return page;
+}
+
 export function diagnosticQuery(query: DiagnosticQuery) {
+  const { anchor, direction, asOf } = query;
+  if ((anchor !== undefined || direction !== undefined) && (typeof anchor !== "string" ||
+      !/^[1-9]\d{0,18}$/.test(anchor) || BigInt(anchor) > 9223372036854775807n ||
+      (direction !== "older" && direction !== "newer") || query.after !== undefined))
+    throw new TypeError("Invalid diagnostic anchor");
+  if (asOf !== undefined && (!pinnedTime(asOf) || query.after !== undefined))
+    throw new TypeError("Invalid diagnostic time");
   if ((query.after !== undefined && (query.cursor !== undefined || typeof query.after !== "string" || !query.after)) ||
       (query.executionId !== undefined && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(query.executionId)) ||
       (query.generation !== undefined && (!Number.isSafeInteger(query.generation) || query.generation < 0))) {

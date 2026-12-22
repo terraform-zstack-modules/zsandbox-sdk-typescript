@@ -4,7 +4,7 @@ import { asDocument, SandboxError, stringField } from "./transport.js";
 import type { TenantDocument } from "./transport.js";
 
 export type PageQuery = { cursor?: string; limit?: number };
-export type DirectoryQuery = PageQuery & { path?: string };
+export type DirectoryQuery = PageQuery & { path?: string; checkVersion?: string; generation?: number };
 export type WorkspacesQuery = PageQuery & { name?: string; templateVersion?: string; sandboxId?: string; phase?: string };
 export type TemplatesQuery = PageQuery & { q?: string; capability?: string };
 export type TemplateBuildsQuery = TimeQuery & { state?: string; version?: string };
@@ -29,6 +29,7 @@ export type WorkspaceView = TenantDocument & WorkspaceContinuity & {
   workspaceId: string; lease: number; phase: string; sandboxId?: string; deadlineVersion?: number;
   versions: Array<{ versionId: string; expiresAt: string; sizeBytes: number; capturedAt?: string;
     memoryBytes?: number; memoryUntilMs?: number; sourceSandboxId?: string; sourceLease?: number;
+    recovery?: Partial<Record<"disk" | "memory" | "clone" | "delete", string>>;
     sourceAction?: string; sourceMode?: string; sourceParentVersionId?: string }>;
 };
 export type WorkspaceSummary = WorkspaceContinuity & {
@@ -69,7 +70,15 @@ function page<T>(doc: TenantDocument, limit: number | undefined, field: string, 
   check(timestamp(p.asOf) && typeof p.hasMore === "boolean" && p.items.length <= (limit ?? 100) && p.items.every(validate));
   return p as Discovery<T>;
 }
-export function directory(doc: TenantDocument, limit?: number) {
+export function directoryQuery(query: DirectoryQuery) {
+  if (query.checkVersion !== undefined || query.generation !== undefined) {
+    if (typeof query.checkVersion !== "string" || !/^[a-f0-9]{64}$/.test(query.checkVersion)
+      || !integer(query.generation, 1) || query.limit !== undefined || query.cursor !== undefined)
+      throw new TypeError("Expected version and generation without paging");
+  }
+  return discoveryQuery(query);
+}
+export function directory(doc: TenantDocument, limit?: number, checkVersion?: string) {
   const version = stringField(doc, "version");
   const { truncated } = doc;
   check(typeof truncated === "boolean");
@@ -78,8 +87,16 @@ export function directory(doc: TenantDocument, limit?: number) {
     ? { protocol: 1, sandboxId: raw.sandboxId, generation: Number(raw.generation),
         createOnly: raw.createOnly === true, workingDirectory: raw.workingDirectory === true,
         requiresWorkspaceForTerminal: raw.requiresWorkspaceForTerminal === true } : undefined;
-  return { ...page<DirectoryEntry>(doc, limit, "name", d =>
-    /^[\w][\w.-]{0,127}$/.test(d.name) && ["file", "directory"].includes(d.kind) && integer(d.length)), editor, version, truncated };
+  const entries = page<DirectoryEntry>(doc, limit, "name", d =>
+    /^[\w][\w.-]{0,127}$/.test(d.name) && ["file", "directory"].includes(d.kind) && integer(d.length));
+  let change: "changed" | "unchanged" | "unknown" | undefined;
+  if (checkVersion !== undefined) {
+    const expected = checkVersion === version ? "unchanged" : "changed";
+    check(!entries.items.length && !entries.hasMore && (doc.change === "unknown" ||
+      (!truncated && /^[a-f0-9]{64}$/.test(version) && doc.change === expected)));
+    change = doc.change === "unknown" ? "unknown" : expected;
+  }
+  return { ...entries, editor, version, truncated, change };
 }
 export function artifacts(doc: TenantDocument, limit?: number) {
   return page<VisibleArtifact>(doc, limit, "artifactId", a =>
@@ -145,6 +162,7 @@ export function networkFacts(raw: unknown) {
       check(op.source === "application-grant" && integer(op.version, 1) && timestamp(op.expiresAt)
         && (op.observedAt === undefined || timestamp(op.observedAt))
         && (op.unresolved === undefined || typeof op.unresolved === "boolean"));
+      if (op.reason !== undefined) stringField(op, "reason");
       for (const field of ["operation", "target", "status"]) stringField(op, field);
     }
   }

@@ -106,6 +106,11 @@ test("workspace continuity preserves optional timestamps, refusals and provenanc
   });
   const c = new SandboxClient("https://example.invalid", () => "test");
   assert.equal((await c.workspace(id)).renewable, undefined);
+  doc.versions[0].recovery = {disk:"RECHECK"};
+  assert.equal((await c.workspace(id)).versions[0].recovery.disk,"RECHECK");
+  doc.versions[0].recovery.disk = true;
+  await assert.rejects(c.workspace(id), {code:"INVALID_REPLY"});
+  delete doc.versions[0].recovery;
   doc = { ...doc, renewable: false, renewalReason: "QUOTA", serverTime: at, lastLease: 0 };
   const item = (await c.workspaces()).items[0];
   assert.equal(item.renewable, false);
@@ -138,4 +143,21 @@ test("conditional creates never fall back to a replacement", async t => {
     await assert.rejects(create(), { code: "EDITOR_UNSUPPORTED" });
   }
   assert.deepEqual(requests, Array(6).fill("GET"));
+});
+
+test("directory check preserves unknown and rejects contradictory equality", async t => {
+  const digest = "a".repeat(64);
+  const result = { version: digest, asOf: at, items: [], truncated: true, hasMore: false, change: "unknown" };
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.deepEqual(Object.fromEntries(url.searchParams), { checkVersion: digest, generation: "7" });
+    return Response.json(result);
+  });
+  const c = new SandboxClient("https://example.invalid", () => "test");
+  const query = { checkVersion: digest, generation: 7 };
+  assert.equal((await c.directory(id, query)).change, "unknown");
+  result.change = "unchanged";
+  await assert.rejects(c.directory(id, query));
+  result.truncated = false;
+  assert.equal((await c.directory(id, query)).change, "unchanged");
+  await assert.rejects(c.directory(id, { ...query, limit: 10 }), TypeError);
 });
