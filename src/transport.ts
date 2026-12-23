@@ -30,6 +30,18 @@ export class SandboxError extends Error {
     super(code);
     this.name = "SandboxError";
   }
+
+  /** Advice only. Never change the key or replay an uncertain write. */
+  recovery(write: boolean): "stop" | "not_created" | "check_original" | "retry_read" {
+    if (this.status === 401 || this.status === 403 || this.status === 501) return "stop";
+    if (this.status === 404 && this.code === "PREVIEW_NOT_CREATED") return "not_created";
+    if (this.status === 409 && this.code === "PREVIEW_UNCONFIRMED") return "check_original";
+    if (this.status === 408 || this.status === 429 || (this.status ?? 0) >= 500 ||
+        ["OUTCOME_UNKNOWN", "LOCAL_ABORT", "UNAVAILABLE", "INVALID_REPLY"].includes(this.code)) {
+      return write ? "check_original" : "retry_read";
+    }
+    return "stop";
+  }
 }
 
 export class UnknownOutcome extends SandboxError {
