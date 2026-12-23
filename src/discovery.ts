@@ -161,6 +161,8 @@ export function networkFacts(raw: unknown) {
       const op = asDocument(row);
       check(op.source === "application-grant" && integer(op.version, 1) && timestamp(op.expiresAt)
         && (op.observedAt === undefined || timestamp(op.observedAt))
+        && (op.rateLimitedCount === undefined || integer(op.rateLimitedCount, 0))
+        && (op.rateWindowSeconds === undefined || integer(op.rateWindowSeconds, 1))
         && (op.unresolved === undefined || typeof op.unresolved === "boolean"));
       if (op.reason !== undefined) stringField(op, "reason");
       for (const field of ["operation", "target", "status"]) stringField(op, field);

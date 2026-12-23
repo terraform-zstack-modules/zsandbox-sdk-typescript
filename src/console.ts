@@ -49,6 +49,7 @@ export type NetworkLeg = {
 };
 export type NetworkFacts = {
   operations?: Array<{ operation: string; target: string; version: number; source: "application-grant";
+    rateLimitedCount?: number; rateWindowSeconds?: number;
     status: string; expiresAt: string; observedAt?: string; unresolved?: boolean; reason?: string }>;
   inbound: NetworkLeg; outbound: NetworkLeg; unavailable: string[];
   lastDenial?: { at?: string; generation: number; reason: string; source?: string };
